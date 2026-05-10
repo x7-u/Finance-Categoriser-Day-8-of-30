@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en" data-theme="dark" style="color-scheme: dark;">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Ledger. Personal finance categoriser.</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}" />
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+
+<!-- Decorative background layers. Orbs and a faint dot grid render
+     behind everything via z-index: -1. -->
+<div class="orb-3" aria-hidden="true"></div>
+<div class="grid-overlay" aria-hidden="true"></div>
+
+<!-- Full-page drop overlay. Hidden until a file is dragged into the
+     window; shows a single message and accepts the drop anywhere. -->
+<div id="page-drop-overlay" class="page-drop-overlay" hidden>
+  <div class="pdo-card">
+    <div class="pdo-icon" aria-hidden="true">
+      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+    </div>
+    <div class="pdo-title">drop your bank statement</div>
+    <div class="pdo-sub">CSV or PDF · I'll auto-detect the bank and parse either</div>
+  </div>
+</div>
+
+<!-- Top nav: just a wordmark and a status pill. No day rail, no meta block. -->
+<nav class="nav">
+  <div class="nav-brand">
+    <span class="nav-mark">L</span>
+    <span class="nav-name">ledger</span>
+  </div>
+  <div class="nav-status">
+    {% if env_key_ok %}
+      <span class="status-dot status-on"></span><span class="status-text">deepseek live</span>
+    {% else %}
+      <span class="status-dot status-off"></span><span class="status-text">add deepseek key</span>
+    {% endif %}
+  </div>
+</nav>
+
+<!-- Compose bar: horizontal, no left dock. -->
+<section class="compose">
+  <form id="analyse-form" class="compose-form" autocomplete="off">
+    <div class="compose-tabs" role="tablist">
+      <label class="compose-tab"><input type="radio" name="source" value="samples" checked /><span>sample</span></label>
+      <label class="compose-tab"><input type="radio" name="source" value="upload" /><span>upload</span></label>
+    </div>
+
+    <div class="compose-input">
+      <div id="sample-card">
+        <select id="sample-select" name="sample_id" aria-label="Bundled sample">
+          {% for s in samples %}
+            <option value="{{ s.id }}">{{ s.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div id="upload-card" hidden>
+        <label id="dropzone" class="dropzone" for="file-input">
+          <input type="file" id="file-input" name="file" accept=".csv,.pdf" />
+          <span class="dz-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </span>
+          <span class="dz-text" id="dz-text">drop CSV or PDF here, or click to browse</span>
+        </label>
+      </div>
+    </div>
+
+    <input type="text" id="account-label" name="account_label" placeholder="account label  (optional)" maxlength="60" class="compose-label" />
+
+    <label class="compose-toggle">
+      <input type="checkbox" id="skip-ai" name="skip_ai" />
+      <span class="toggle-slot"><span class="toggle-knob"></span></span>
+      <span class="toggle-text">rules only</span>
+    </label>
+
+    <button type="submit" id="analyse-btn" class="btn-go">
+      <span class="btn-arrow">→</span>
+      <span class="btn-label">analyse</span>
+    </button>
+  </form>
+  <div id="run-status" class="run-status" aria-live="polite"></div>
+</section>
+
+<!-- Empty state: a single conversational paragraph + a soft tile preview. -->
+<main class="page" id="page">
+
+  <section id="empty-state" class="empty">
+    <div class="empty-greeting">
+      <h1>I look at your bank statement.</h1>
+      <p>Drop a CSV or pick a bundled sample, and I'll sort every transaction into 16 spending buckets, flag the recurring subscriptions, and call out where your money actually goes. UK banks only, GBP only, the AI just handles the merchants the rules can't recognise.</p>
+      <ul class="empty-list">
+        <li>1. detect the bank from the headers</li>
+        <li>2. rule-match the obvious 80% (Tesco, Netflix, TfL...)</li>
+        <li>3. one batched DeepSeek call covers what's left</li>
+        <li>4. donut, progress bars, recurring detector, downloads</li>
+      </ul>
+    </div>
+    <div class="empty-pulse">
+      <div class="pulse-card">
+        <div class="pulse-tag">last run</div>
+        <div class="pulse-num" id="pulse-num">no runs yet</div>
+        <div class="pulse-sub" id="pulse-sub">your stats land here</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Result region. Single-column scroll, full-bleed cards. -->
+  <section id="result" hidden>
+
+    <!-- Warnings -->
+    <div id="warnings-card" class="bar-warning" hidden>
+      <span class="warn-icon">!</span>
+      <div>
+        <div class="warn-title">parse notes</div>
+        <ul id="warnings-list"></ul>
+      </div>
+    </div>
+
+    <!-- HERO: one giant number with sub-stats and a progress bar. -->
+    <section class="hero">
+      <div class="hero-meta">
+        <span id="hero-account" class="hero-acc"></span>
+        <span id="hero-period" class="hero-period"></span>
+        <span id="hero-bank" class="hero-bank"></span>
+        <span id="hero-elapsed" class="hero-elapsed"></span>
+      </div>
+      <div class="hero-tag">total outflow this period</div>
+      <div class="hero-num" id="hero-num">£0.00</div>
+      <div class="hero-bar"><div id="hero-fill" class="hero-fill"></div></div>
+      <div class="hero-sub">
+        <div class="sub-stat sub-in">
+          <span class="sub-arrow">↑</span>
+          <span class="sub-lab">income</span>
+          <span id="kpi-inflow" class="sub-val">£0</span>
+        </div>
+        <div class="sub-stat sub-net">
+          <span class="sub-arrow">↔</span>
+          <span class="sub-lab">net</span>
+          <span id="kpi-net" class="sub-val">£0</span>
+        </div>
+        <div class="sub-stat sub-save">
+          <span class="sub-arrow">✓</span>
+          <span class="sub-lab">savings rate</span>
+          <span id="kpi-savings" class="sub-val">-</span>
+        </div>
+        <div class="sub-stat sub-ai">
+          <span class="sub-arrow">∗</span>
+          <span class="sub-lab">ai cost</span>
+          <span id="kpi-aicost" class="sub-val">USD 0</span>
+        </div>
+        <div class="sub-stat sub-mix">
+          <span class="sub-arrow">⌗</span>
+          <span class="sub-lab">labelled by</span>
+          <span id="kpi-mix" class="sub-val">-</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Donut + categories progress bars side by side. -->
+    <section class="split">
+      <div class="card-donut">
+        <div class="card-tag">where it went</div>
+        <div class="donut-wrap">
+          <div style="position: relative;">
+            <svg id="donut-svg" class="donut-svg" viewBox="0 0 200 200" aria-label="Spend by category donut chart">
+              <circle class="donut-track" cx="100" cy="100" r="78"></circle>
+              <!-- Slices populated by JS -->
+            </svg>
+            <div class="donut-center">
+              <div class="dc-num" id="donut-total">£0</div>
+              <div class="dc-lab">total spend</div>
+            </div>
+          </div>
+          <div id="donut-legend" class="donut-legend"></div>
+        </div>
+      </div>
+
+      <div class="card-bars">
+        <div class="card-tag">by category  <span id="cats-meta" class="card-tag-sub"></span></div>
+        <div id="cats-list" class="bars-list"></div>
+      </div>
+    </section>
+
+    <!-- Top spend rows as ledger lines. -->
+    <section class="card-block">
+      <div class="card-tag">top 10 spend</div>
+      <ul id="top-list" class="ledger-list"></ul>
+    </section>
+
+    <!-- Recurring -->
+    <section id="recur-card" class="card-block" hidden>
+      <div class="card-tag">recurring  /  monthly cadence</div>
+      <ul id="recur-list" class="recur-list"></ul>
+    </section>
+
+    <!-- Monthly trend -->
+    <section id="trend-card" class="card-block" hidden>
+      <div class="card-tag">monthly outflow trend</div>
+      <img id="trend-img" alt="Monthly outflow stacked bars" />
+    </section>
+
+    <!-- AI clarifications -->
+    <section id="clarify-card" class="card-block" hidden>
+      <div class="card-tag">low confidence  /  click to relabel</div>
+      <ul id="clarify-list" class="clarify-list"></ul>
+    </section>
+
+    <!-- All transactions, collapsed -->
+    <section class="card-block">
+      <details>
+        <summary class="card-tag tap">all transactions  /  click to expand</summary>
+        <input type="text" id="tx-filter" class="filter-input" placeholder="filter by merchant, description, or category" />
+        <ul id="tx-list" class="ledger-list ledger-list-full"></ul>
+      </details>
+    </section>
+
+    <!-- Downloads -->
+    <section class="card-block downloads">
+      <div class="card-tag">downloads</div>
+      <div class="dl-row">
+        <a id="dl-xlsx" class="dl-btn">XLSX  <span class="dl-meta">5 sheets</span></a>
+        <a id="dl-tx" class="dl-btn">transactions.csv</a>
+        <a id="dl-cat" class="dl-btn">categories.csv</a>
+        <a id="dl-pie" class="dl-btn">pie.png</a>
+        <a id="dl-trend" class="dl-btn" hidden>trend.png</a>
+      </div>
+    </section>
+  </section>
+
+</main>
+
+<footer class="foot">
+  local only  ·  127.0.0.1:1008  ·  the AI sees cleaned merchant strings and nothing else
+</footer>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
